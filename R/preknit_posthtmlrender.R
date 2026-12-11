@@ -17,26 +17,6 @@ run_code <- function(oneline, envir) {
 
 
 ##########################################################################
-#' Eval a character array of code
-#'
-#' Evaluate an array of code line by line and capture output
-#'
-#' @param srcCharVec - code character array
-#'
-#' @param ... - arguments to be passed on to other functions
-#'
-eval_src <- function(srcCharVec, ...) {
-    unlist(lapply(srcCharVec,
-        function(x) {
-            if (trimws(x) != '') {
-                return(run_code(x, ...))
-            }
-        }))
-} #eval_src
-
-
-
-##########################################################################
 #' Pre-knitting Processing
 #'
 #' Evaluates code chunks which are marked as between adjacent lines of @@@s.
@@ -80,8 +60,8 @@ pre_knit_proc <- function(infile, outfile=NULL) {
         newIncode <- do.call(c, lapply(codeSections, function(x) {
             x <- trimws(x)
             if (x[1] == symbol) {
-                x <- x[x!=symbol]
-                return(eval_src(x, envir=temp_env_))
+                x <- x[x!=symbol & x!='']
+                return(run_code(x, envir=temp_env_))
             }
             return(x)
         }))
@@ -111,8 +91,6 @@ pre_knit_proc <- function(infile, outfile=NULL) {
 #'
 #' @param outhtml - output file name
 #'
-#' @import XML
-#'
 #' @importFrom tools file_path_sans_ext
 #'
 post_html_render_proc <- function(inhtml, outhtml=NULL) {
@@ -122,29 +100,28 @@ post_html_render_proc <- function(inhtml, outhtml=NULL) {
         outhtml <- tempfile(tools::file_path_sans_ext(inhtml), fileext='.html')
     }
 
-    #parse input html
-    indoc <- htmlParse(inhtml)
+    #read in the html as a single string
+    html <- paste(readLines(inhtml, encoding="UTF-8", warn=FALSE), collapse="\n")
 
-    #select code nodes
-    codenodes <- getNodeSet(indoc, "//code")
+    #locate the code nodes starting with the symbol
+    m <- gregexpr(paste0("<code>", symbol, "[^<]*</code>"), html)
 
     #create a new environment to run chunk so as not to overwrite
     #existing variables
     temp_env_ <- new.env()
 
     #evaluate and replace code
-    invisible(lapply(codenodes, function(x) {
-        rcodes <- xmlValue(x)
-        if (grepl(paste0("^",symbol), rcodes)) {
-            rcodes <- trimws(gsub(paste0("^",symbol), "", rcodes))
-            htmlcode <- eval_src(rcodes, temp_env_)
-            htmldoc <- htmlParse(htmlcode, asText=TRUE)
-            newnode <- getNodeSet(htmldoc, "//body/*")[[1]]
-            replaceNodes(x, newnode)
-        }
-    }))
+    regmatches(html, m) <- list(vapply(regmatches(html, m)[[1]], function(x) {
+        rcodes <- gsub(paste0("^<code>", symbol, "|</code>$"), "", x)
 
-    saveXML(indoc, file=outhtml)
+        #undo the html escaping done by pandoc
+        ent <- c("&lt;"="<", "&gt;"=">", "&quot;"='"', "&#39;"="'", "&amp;"="&")
+        for (e in names(ent)) rcodes <- gsub(e, ent[[e]], rcodes, fixed=TRUE)
+
+        enc2utf8(paste(run_code(trimws(rcodes), temp_env_), collapse="\n"))
+    }, character(1), USE.NAMES=FALSE))
+
+    writeLines(html, outhtml, useBytes=TRUE)
 } #post_html_render_proc
 
 
